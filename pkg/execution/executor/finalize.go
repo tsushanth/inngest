@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/inngest/inngest/pkg/constraintapi"
@@ -27,6 +28,8 @@ import (
 	"github.com/inngest/inngest/pkg/util"
 	"github.com/inngest/inngestgo"
 	"github.com/oklog/ulid/v2"
+	"go.opentelemetry.io/otel/attribute"
+	oteltrace "go.opentelemetry.io/otel/trace"
 )
 
 // cancelationGracePeriod is the amount of time we add when marking a cancelled function as finished.  This
@@ -47,13 +50,14 @@ func (e *executor) Finalize(ctx context.Context, opts execution.FinalizeOpts) er
 	}
 
 	err := e.tracerProvider.UpdateSpan(ctx, &tracing.UpdateSpanOptions{
-		EndTime:       e.now(),
-		EndTimeOffset: endTimeOffset,
-		Debug:         &tracing.SpanDebugData{Location: "executor.finalize"},
-		Metadata:      &opts.Metadata,
-		TargetSpan:    tracing.RunSpanRefFromMetadata(&opts.Metadata),
-		Status:        opts.Status(),
-		Attributes:    finalizeSpanAttributes(opts),
+		EndTime:            e.now(),
+		EndTimeOffset:      endTimeOffset,
+		Debug:              &tracing.SpanDebugData{Location: "executor.finalize"},
+		Metadata:           &opts.Metadata,
+		TargetSpan:         tracing.RunSpanRefFromMetadata(&opts.Metadata),
+		Status:             opts.Status(),
+		Attributes:         finalizeSpanAttributes(opts),
+		RawOtelSpanOptions: finalizationStackSpanOptions(opts.Metadata.Stack),
 	})
 	if err != nil {
 		// TODO This should be a warning/error once these spans are critical.
@@ -530,6 +534,25 @@ func finalizeSpanAttributes(f execution.FinalizeOpts) *meta.SerializableAttrs {
 	}
 
 	panic("unknown finalize response type")
+}
+
+func finalizationStackSpanOptions(stack []string) []oteltrace.SpanStartOption {
+	attrs := finalizationStackAttributes(stack)
+	if len(attrs) == 0 {
+		return nil
+	}
+	return []oteltrace.SpanStartOption{
+		oteltrace.WithAttributes(attrs...),
+	}
+}
+
+func finalizationStackAttributes(stack []string) []attribute.KeyValue {
+	if len(stack) == 0 {
+		return nil
+	}
+	return []attribute.KeyValue{
+		attribute.String(consts.OtelSysStepStack, strings.Join(stack, ",")),
+	}
 }
 
 func apiAttributes(res apiresult.APIResult) *meta.SerializableAttrs {
